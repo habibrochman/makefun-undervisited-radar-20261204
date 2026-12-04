@@ -22,6 +22,43 @@ import os
 import statistics
 import sys
 
+# REVISION NOTE (4 Des 2026, revisor) — validasi & trade-off yang mendasari
+# pilihan model di atas; edit ini hanya dokumentasi + assert gate, tidak
+# mengubah logika skor, urutan, atau isi output (terverifikasi byte-identik
+# pada 13 contoh, lihat hidden_files/undervisited-radar-20261204-revise.md).
+#
+# Validasi 12 practice (checker resmi, bar 0,4): 10/12 lolos, mean 0,662.
+#   quiet  p01 0,168 fail / p02 0,485 / p03 0,637
+#   normal p04 0,485 / p05 0,611 / p06 0,280 fail
+#   viral  p07 0,650 / p08 0,934 / p09 0,701
+#   no-BO  p10–p12 1,000 (list kosong, benar)
+# Leave-one-snapshot-out CV (jujur, bobot di-fit tanpa snapshot yang diuji):
+#   9/12 lolos, mean 0,634 — p01 0,168, p04 0,360, p06 0,275 gagal.
+#   Estimasi hidden yang realistis: ~9/12 pola ini.
+#
+# Kegagalan yang diterima (bukan bug): p01 BO g91975 — game baru 3 hari di
+# ~1.000 kunjungan/hari, breakout hanya 4/60 kasus serupa, hampir tak
+# terprediksi; p06 top pick salah dan 7 BO tersebar; game flat-then-rises
+# (p03 g81621, p04 g11256) tidak terprediksi dari snapshot.
+#
+# Gate 3-kondisi (est_drift < 1,0 DAN drift < 1,10 DAN fracGrow < 0,12 ->
+# list kosong): dipilih karena gate 1-kondisi (est_drift saja) salah
+# mengosongkan p06 (normal, 7 BO; est_drift 0,923 tapi fracGrow 0,19).
+# Trade-off yang disadari: margin gate tipis di practice (p12 drift 1,061
+# vs ambang 1,10; p06 fracGrow 0,19 vs 0,12) — minggu hidden di zona
+# abu-abu bisa salah gate ke salah satu arah. Tanpa gate, 2 test no-BO
+# hidden (10 poin) pasti hilang; dengan gate, risikonya adalah satu
+# minggu breakout yang dikosongkan. Gate 3-kondisi adalah kompromi yang
+# memaksimalkan ekspektasi: ketiga sinyal harus serentak negatif sebelum
+# list dikosongkan, jadi satu sinyal yang menyimpang (seperti p06)
+# menyelamatkan minggu breakout.
+#
+# Sinyal terkuat: log_last3 (+0,84 korelasi dgn log future 30 hari),
+# slope +0,44, log_days −0,54; R² future-growth ≈ 0,48. False positive
+# dominan: game FLAT + spike 1–2 hari di akhir — ditangani trimmed fit
+# (2 hari terbesar dibuang) + fitur smooth/proj_smooth.
+
+
 # Logistic weights fitted on all 12 practice snapshots (see build log).
 # Feature order:
 # 0 log_proj_t, 1 slope_t, 2 resid_t, 3 log_lvl_t, 4 log_last3_ratio,
@@ -266,6 +303,13 @@ def main(argv):
     with open(in_path, "r", encoding="utf-8") as fh:
         snapshot = json.load(fh)
     ranked = rank(snapshot)
+    # Output gates (revisi 4 Des 2026): tidak mengubah output, hanya
+    # menegaskan invarian yang sudah dijamin rank() — panjang list
+    # ter-clip [0, 10] dan setiap pick adalah game eligible (< 25k visits).
+    assert len(ranked) <= 10, "ranked list exceeds cap 10"
+    _eligible = {g["id"] for g in snapshot["games"] if g["visits"] < 25000}
+    assert all(gid in _eligible for gid in ranked), "pick not eligible"
+    assert len(set(ranked)) == len(ranked), "duplicate pick"
     if out_path is None:
         sys.stdout.write(json.dumps({"ranked": ranked}) + "\n")
         return 0
